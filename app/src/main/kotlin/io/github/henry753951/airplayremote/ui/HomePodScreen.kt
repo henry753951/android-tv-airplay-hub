@@ -2,6 +2,7 @@ package io.github.henry753951.airplayremote.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -70,6 +71,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.henry753951.airplayremote.R
 import io.github.henry753951.airplayremote.audiooutput.HomePodOutputService
+import io.github.henry753951.airplayremote.audiooutput.SpeakerChoice
+import io.github.henry753951.airplayremote.audiooutput.speakerChoices
 import io.github.henry753951.airplayremote.audiooutput.SpeakerDiscovery
 import io.github.henry753951.airplayremote.audiooutput.SpeakerOutputState
 import io.github.henry753951.airplayremote.audiooutput.protocol.AirplayDevice
@@ -86,7 +89,7 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
     val context = LocalContext.current
     val tv = isTv()
     val output by HomePodOutputService.state.collectAsState()
-    var devices by remember { mutableStateOf(emptyList<AirplayDevice>()) }
+    var devices by remember { mutableStateOf(emptyList<SpeakerChoice>()) }
     var scan by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(true) }
     var scanFailed by remember { mutableStateOf(false) }
@@ -109,13 +112,27 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
     var pendingName by rememberSaveable { mutableStateOf("") }
     var pendingHost by rememberSaveable { mutableStateOf("") }
     var pendingPort by rememberSaveable { mutableIntStateOf(0) }
-    fun pending(): AirplayDevice? = runCatching { AirplayDevice(pendingName, pendingHost, pendingPort) }.getOrNull()
+    var rightHost by rememberSaveable { mutableStateOf("") }
+    var rightPort by rememberSaveable { mutableIntStateOf(0) }
+    fun pending(): AirplayDevice? = runCatching {
+        val right = if (rightHost.isEmpty()) null else AirplayDevice("R", rightHost, rightPort)
+        AirplayDevice(pendingName, pendingHost, pendingPort, right)
+    }.getOrNull()
     fun clearPending() {
         requesting = false
         pendingName = ""; pendingHost = ""; pendingPort = 0
+        rightHost = ""; rightPort = 0
     }
 
     val selected = devices.firstOrNull { it.name == selectedName }
+    val stereoGroup = selected?.stereoGroup
+    val channelPreferences = remember(context) {
+        context.getSharedPreferences("stereo_channels", Context.MODE_PRIVATE)
+    }
+    var savedLeft by remember(channelPreferences, stereoGroup) {
+        mutableStateOf(stereoGroup?.let { channelPreferences.getString(it, null) })
+    }
+    val channels = selected?.channels(savedLeft)
     val captureSupported = Build.VERSION.SDK_INT >= 29
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -144,7 +161,7 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
     DisposableEffect(scan, localNetwork) {
         scanFailed = false
         val discovery = SpeakerDiscovery(context,
-            onDevices = { devices = it }, onError = { scanFailed = true }
+            onRecords = { devices = speakerChoices(it) }, onError = { scanFailed = true }
         )
         if (localNetwork) discovery.start()
         onDispose { discovery.close() }
@@ -166,14 +183,14 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
         scan++
     }
     fun playTone() {
-        val device = selected ?: return
+        val device = selected?.output(savedLeft) ?: return
         if (requesting) return
         message = 0
         if (!context.hasLocalNetwork()) onLocalNetwork()
         else if (!HomePodOutputService.start(context, device)) message = R.string.hp_failed_body
     }
     fun sendAppAudio() {
-        val device = selected ?: return
+        val device = selected?.output(savedLeft) ?: return
         if (requesting || !captureSupported) return
         message = 0
         if (!context.hasLocalNetwork()) {
@@ -182,6 +199,7 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
         }
         requesting = true
         pendingName = device.name; pendingHost = device.host; pendingPort = device.port
+        rightHost = device.right?.host.orEmpty(); rightPort = device.right?.port ?: 0
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             permission.launch(Manifest.permission.RECORD_AUDIO)
         } else launchProjection()
@@ -194,12 +212,20 @@ internal fun HomePodScreen(onLocalNetwork: () -> Unit) {
     )
     val panel = PanelState(
         output = output, selected = selected, selectedName = selectedName, requesting = requesting,
-        captureSupported = captureSupported, message = message
+        captureSupported = captureSupported, message = message,
+        channelNames = channels?.let { (left, right) -> left.device.name to right.device.name }
     )
     val actions = PanelActions(
         start = ::sendAppAudio, tone = ::playTone,
         stop = { HomePodOutputService.stop(context) },
-        volume = { HomePodOutputService.volume(context, it) }
+        volume = { HomePodOutputService.volume(context, it) },
+        swapChannels = {
+            if (stereoGroup != null && channels != null && !requesting) {
+                val newLeft = channels.second.identity
+                channelPreferences.edit().putString(stereoGroup, newLeft).apply()
+                savedLeft = newLeft
+            }
+        }
     )
 
     // Focus on a TV: land somewhere useful when the page opens, and again whenever the focused control
@@ -255,25 +281,27 @@ private class ListState(
     val localNetwork: Boolean,
     val scanFailed: Boolean,
     val searching: Boolean,
-    val devices: List<AirplayDevice>,
+    val devices: List<SpeakerChoice>,
     val selectedName: String,
     val activeTarget: String?
 )
 
 private class PanelState(
     val output: SpeakerOutputState,
-    val selected: AirplayDevice?,
+    val selected: SpeakerChoice?,
     val selectedName: String,
     val requesting: Boolean,
     val captureSupported: Boolean,
-    @StringRes val message: Int
+    @StringRes val message: Int,
+    val channelNames: Pair<String, String>?
 )
 
 private class PanelActions(
     val start: () -> Unit,
     val tone: () -> Unit,
     val stop: () -> Unit,
-    val volume: (Int) -> Unit
+    val volume: (Int) -> Unit,
+    val swapChannels: () -> Unit
 )
 
 // ---- colours: the TV's grey and white on a television, the system theme on a phone ----
@@ -487,6 +515,16 @@ private fun ControlPanel(colors: HomePodColors, state: PanelState, actions: Pane
                 Spacer(Modifier.height(12.dp))
                 Text(stringResource(R.string.hp_needs_android10), color = colors.muted, fontSize = 15.sp, lineHeight = 22.sp)
             }
+            state.channelNames?.let { (left, right) ->
+                Spacer(Modifier.height(16.dp))
+                Text(stringResource(R.string.hp_left_channel, left), color = colors.muted, fontSize = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.hp_right_channel, right), color = colors.muted, fontSize = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(8.dp))
+                HpButton(stringResource(R.string.hp_swap_channels), colors, primary = false,
+                    onClick = actions.swapChannels, enabled = !state.requesting)
+            }
         }
 
         if (state.message != 0) {
@@ -504,6 +542,7 @@ private fun StatusLine(colors: HomePodColors, state: PanelState) {
     val line = when {
         state.requesting -> R.string.hp_status_waiting to colors.muted
         output.error -> R.string.hp_failed_body to colors.error
+        output.streaming && output.tone && output.stereo -> R.string.hp_stereo_tone to colors.accent
         output.streaming && output.tone -> R.string.hp_status_tone to colors.accent
         output.streaming -> R.string.hp_status_audio to colors.accent
         output.active -> R.string.hp_status_connecting to colors.muted

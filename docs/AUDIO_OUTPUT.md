@@ -26,7 +26,12 @@ flowchart LR
    browser releases its multicast lock when the page leaves. Users select speakers
    by name; addresses and ports come from discovery, with no manual network fields.
    IPv6 is not implemented.
-2. **Test:** the service generates a quiet 440 Hz stereo tone at 44.1 kHz. The
+   `SpeakerGroups.kt` looks for two same-model HomePods with the same group
+   name and stereo ID (`tsid`), falling back to compatible `gid` and `igl`
+   records. A name alone never establishes a pair. The left speaker preference
+   is stored locally per group. The initial left assignment is a heuristic.
+2. **Test:** a single device receives 440 Hz on both channels. For a pair,
+   one second of 440 Hz on the left alternates with 660 Hz on the right. The
    reference amplitude is bounded to 8000/32767 and the initial speaker volume is 25%; volume adjustment and stopping are available
    in the page, with stopping also available in the foreground notification.
 3. **Capture:** Android 10+ needs `RECORD_AUDIO` and a new MediaProjection consent
@@ -40,6 +45,10 @@ flowchart LR
    Captured 44.1/48 kHz stereo PCM is fed to its bounded ring buffer; the sender
    converts to 44.1 kHz as needed and uses audio hardware clock estimates to
    compensate for drift. The upstream stable buffering policy is retained.
+   For a pair, both sessions connect before capture starts. One packet scheduler
+   splits each PCM block, duplicates each channel into its own stereo stream,
+   and sends both receivers the same frame timeline and clock reference.
+   Independently buffered receivers may still play out of sync.
 5. **Stop:** user stop, consent revocation, capture failure, connection failure
    or a 60-second connection timeout ends the session. Cleanup runs off the main
    thread; session-held CPU and Wi-Fi locks are released with it. Stale callbacks
@@ -94,7 +103,7 @@ is non-silent or that the speaker is audible.
   implementation does not override those restrictions.
 - AirPlay buffering introduces delay. Automatic video delay compensation and
   synchronization with the TV speakers are not implemented.
-- Output is full-range stereo. Low-pass filtering/subwoofer mode, stereo groups,
+- Output is full-range stereo. Low-pass filtering/subwoofer mode, multi-room groups,
   PIN/password pairing and persistent pairing storage are not implemented.
 - The existing app remains compatible with Android 8+, but playback capture
   requires Android 10+. Packaged native receivers target ARMv7.

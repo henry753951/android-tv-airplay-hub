@@ -15,13 +15,13 @@ import java.net.NetworkInterface
 @Suppress("DEPRECATION")
 internal class SpeakerDiscovery(
     context: Context,
-    private val onDevices: (List<AirplayDevice>) -> Unit,
+    private val onRecords: (Collection<SpeakerRecord>) -> Unit,
     private val onError: () -> Unit
 ) : NsdManager.DiscoveryListener {
     private val manager = context.getSystemService(NsdManager::class.java)
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private val devices = linkedMapOf<String, AirplayDevice>()
+    private val devices = linkedMapOf<String, SpeakerRecord>()
     private val pending = ArrayDeque<NsdServiceInfo>()
     private val present = mutableSetOf<String>()
     private var lock: WifiManager.MulticastLock? = null
@@ -62,7 +62,7 @@ internal class SpeakerDiscovery(
     override fun onServiceLost(info: NsdServiceInfo) { main.post {
         present.remove(info.serviceName)
         devices.remove(info.serviceName)
-        if (running) onDevices(devices.values.distinctBy { it.host to it.port })
+        if (running) onRecords(devices.values)
     } }
 
     private fun resolveNext() {
@@ -81,9 +81,11 @@ internal class SpeakerDiscovery(
                     val address = info.host as? Inet4Address
                     val local = address?.let { runCatching { NetworkInterface.getByInetAddress(it) != null }.getOrDefault(true) } ?: true
                     val host = address?.hostAddress
-                    if (running && !local && info.serviceName.isNotBlank() && info.serviceName in present && host != null && validIpv4(host) && info.port in 1..65535) {
-                        devices[info.serviceName] = AirplayDevice(info.serviceName.take(256), host, info.port)
-                        onDevices(devices.values.distinctBy { it.host to it.port })
+                    if (running && !local && host != null && info.serviceName in present) {
+                        speakerRecord(info.serviceName, host, info.port, info.attributes)?.let { record ->
+                            devices[info.serviceName] = record
+                            onRecords(devices.values)
+                        }
                     }
                     resolveNext()
                 } }
@@ -99,4 +101,9 @@ internal class SpeakerDiscovery(
     override fun onStopDiscoveryFailed(type: String, code: Int) = Unit
     override fun onDiscoveryStarted(type: String) = Unit
     override fun onDiscoveryStopped(type: String) = Unit
+}
+
+internal fun speakerRecord(name: String, host: String, port: Int, attributes: Map<String, ByteArray>): SpeakerRecord? {
+    if (name.isBlank() || !validIpv4(host) || port !in 1..65535) return null
+    return SpeakerRecord(AirplayDevice(name.take(256), host, port), attributes)
 }
