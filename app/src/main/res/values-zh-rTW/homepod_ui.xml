@@ -38,4 +38,8 @@
     <string name="hp_permission_denied">沒有取得錄音權限，無法擷取 App 聲音。本 App 不會使用麥克風。</string>
     <string name="hp_capture_unavailable">這台電視不支援擷取 App 聲音。仍可播放測試音確認喇叭連線。</string>
     <string name="hp_limits">部分 App 不允許擷取聲音，這些內容不會傳送到喇叭。AirPlay 喇叭播放會有延遲，觀看影片時聲音可能與畫面不同步。</string>
+    <string name="hp_stereo_tone">左聲道先播放低音，再由右聲道播放高音，交替重複。</string>
+    <string name="hp_left_channel">左聲道 · %1$s</string>
+    <string name="hp_right_channel">右聲道 · %1$s</string>
+    <string name="hp_swap_channels">互換左右聲道</string>
 </resources>

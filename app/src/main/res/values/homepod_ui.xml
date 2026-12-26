@@ -38,4 +38,8 @@
     <string name="hp_permission_denied">Without audio recording permission, app audio can’t be captured. This app never uses the microphone.</string>
     <string name="hp_capture_unavailable">This TV doesn’t support capturing app audio. You can still play a test tone to check the speaker.</string>
     <string name="hp_limits">Some apps don’t allow their audio to be captured, so it won’t reach the speaker. AirPlay speakers play with a delay, so video sound may be out of sync with the picture.</string>
+    <string name="hp_stereo_tone">Listen for a low tone on the left, then a higher tone on the right.</string>
+    <string name="hp_left_channel">Left channel · %1$s</string>
+    <string name="hp_right_channel">Right channel · %1$s</string>
+    <string name="hp_swap_channels">Swap left and right</string>
 </resources>

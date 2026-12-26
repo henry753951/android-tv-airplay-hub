@@ -1,7 +1,8 @@
 package io.github.henry753951.airplayremote.audiooutput.protocol
 
-data class AirplayDevice(val name: String, val host: String, val port: Int) {
+data class AirplayDevice(val name: String, val host: String, val port: Int, val right: AirplayDevice? = null) {
     init {
+        require(right == null || (right.right == null && right.host != host))
         require(name.isNotBlank() && name.length <= 256)
         require(validIpv4(host)) { "An IPv4 address is required" }
         require(port in 1..65535) { "Port must be between 1 and 65535" }

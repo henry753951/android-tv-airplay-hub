@@ -38,11 +38,17 @@ capture prompt, then open a player that permits playback capture. Stop from this
 page or the persistent notification. Output does not restart at boot or after a
 process restart; every capture session needs fresh consent.
 
+For an existing HomePod pair, choose **Group name (L+R)**. The test alternates
+between a lower tone on the left and a higher one on the right. Stop playback
+and choose **Swap left and right** to save a different channel assignment.
+The two individual speakers remain selectable. This experimental feature uses
+two streams and has not been verified for acoustic synchronization.
+
 TV and speaker must share a LAN. Allow speaker access from that network in the
 Home app; PIN/password pairing is not implemented. Capture requires Android 10+;
 the microphone is never opened. Apps may prohibit capture, including protected
 playback. This version leaves TV audio enabled and does not provide subwoofer
-filtering, stereo grouping or automatic video/TV-speaker synchronization. AirPlay
+filtering or automatic video/TV-speaker synchronization. AirPlay
 buffering adds audible delay. HomePod mini compatibility, sound quality and latency
 still require physical-device validation; a “sending” status only confirms the
 protocol session, not sound at the speaker. See [audio output](docs/AUDIO_OUTPUT.md).

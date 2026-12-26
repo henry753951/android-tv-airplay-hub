@@ -23,6 +23,8 @@ import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.LockSupport
 import android.os.SystemClock
 
@@ -30,10 +32,16 @@ import android.os.SystemClock
  * AirPlay 2 realtime audio sender state machine (HomePod / Apple TV 4K / macOS).
  * Protocol details ported from the clean-room Apache-2.0 reference.
  */
-class RaopSender(
+class RaopSender private constructor(
     private val device: AirplayDevice,
-    private val listener: Listener
+    private val listener: Listener,
+    private val secondary: Boolean
 ) {
+    constructor(device: AirplayDevice, listener: Listener) : this(device, listener, false)
+
+    // Each endpoint negotiates its own transport. Only the primary consumes PCM and paces packets.
+    private val peer: RaopSender? = device.right?.let { RaopSender(it, listener, true) }
+    private var ready = CountDownLatch(1)
     val deviceName: String get() = device.name
 
     interface Listener {
@@ -153,7 +161,7 @@ class RaopSender(
     private var controlPort = 0
     private var eventPort = 0
     private var startTs = 0L
-    private var framesSent = 0L
+    @Volatile private var framesSent = 0L
     private var seq = 0
     private var firstAudio = true
     private var pendingVolumeDb = -1000.0
@@ -230,6 +238,19 @@ class RaopSender(
 
     fun start() {
         stop()
+        val wall = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtimeNanos()
+        peer?.let {
+            it.latencyMode = latencyMode
+            it.startEndpoint(wall, elapsed)
+        }
+        startEndpoint(wall, elapsed)
+    }
+
+    private fun startEndpoint(wall: Long, elapsed: Long) {
+        ready = CountDownLatch(1)
+        wallMs0 = wall
+        elapsedNanos0 = elapsed
         wasUserStop = false
         latencyFrames = latencyMode.frames
         synchronized(volumeLock) {
@@ -255,6 +276,7 @@ class RaopSender(
         val wasRunning = running
         wasUserStop = true
         running = false
+        peer?.stop()
         if (wasRunning && state == State.STREAMING) {
             try {
                 val extra = if (rtspSession.isNotEmpty()) listOf("Session" to rtspSession) else emptyList()
@@ -269,6 +291,7 @@ class RaopSender(
     }
 
     fun setVolume(pct: Double) {
+        peer?.setVolume(pct)
         val p = pct.coerceIn(0.0, 100.0)
         val dbfs = pctToDbfs(p)
         synchronized(volumeLock) {
@@ -414,7 +437,7 @@ class RaopSender(
             try {
                 runAp2()
             } catch (e: Exception) {
-                if (!running) throw e
+                if (!running || state == State.STREAMING) throw e
                 listener.onLog("AirPlay 2 会话建立失败: ${e.message}")
                 listener.onLog("回退到 AirPlay 1 模式...")
                 closeAll()
@@ -620,8 +643,6 @@ class RaopSender(
             timingSock!!.trafficClass = 0x2E
         } catch (_: Exception) {
         }
-        wallMs0 = System.currentTimeMillis()
-        elapsedNanos0 = android.os.SystemClock.elapsedRealtimeNanos()
         // HomePod probes the sender's UDP timing/control ports DURING SETUP;
         // start the responders now so SETUP doesn't wait 30s and fail.
         startUdpReaders()
@@ -813,14 +834,15 @@ class RaopSender(
     private fun startStreaming() {
         if (!running) throw IOException("Session stopped")
         setState(State.STREAMING)
-        startTs = ntp2ts(ntpNow(), RATE)
         framesSent = 0
         firstAudio = true
         // 握手期间捕获的音频是“过去时”，清空后再开始，避免开播突发追赶
         ring.clear()
         // P1: 静音 AudioTrack 主时钟，把发送节拍锁定到硬件时钟
-        masterClock = AudioMasterClock(RATE) { msg -> listener.onLog(msg) }
-        masterClock?.start()
+        if (!secondary) {
+            masterClock = AudioMasterClock(RATE) { msg -> listener.onLog(msg) }
+            masterClock?.start()
+        }
         // P2: UDP connect 降低每次发包开销；失败自动退回普通发送
         try {
             val addr = deviceAddress ?: InetAddress.getByName(device.host)
@@ -829,19 +851,26 @@ class RaopSender(
             }
         } catch (_: Exception) {
         }
-        sendSyncPacket(true)
         synchronized(volumeLock) {
             // Default to 25% on a fresh connection so users are not startled.
             if (pendingVolumeDb <= -999.0) pendingVolumeDb = pctToDbfs(25.0)
             volumeDirty = true
         }
         flushVolume()
-        startPacer()
-        startSyncTimer()
         startFeedback()
         startVolumeFlush()
         startDelayedSends()
-        listener.onLog("正在推流: 44.1kHz 16bit 立体声 -> ${device.name}（预缓冲 ${latencyFrames / RATE}.${(latencyFrames % RATE) * 10 / RATE}s）")
+        if (secondary) {
+            ready.countDown()
+            return
+        }
+        if (peer != null && (!peer.ready.await(60, TimeUnit.SECONDS) || !peer.running)) {
+            throw IOException("Right speaker unavailable")
+        }
+        if (!running) throw IOException("Session stopped")
+        startPacer()
+        startSyncTimer()
+        listener.onLog("正在推流: 44.1kHz 16bit 立体声 -> ${device.name}（预缓冲 ${latencyFrames * 1000 / RATE} ms）")
         listener.onLog("ALAC 压缩编码已启用（逐包自校验，失败自动回退未压缩）")
         listener.onStarted()
     }
@@ -1388,6 +1417,12 @@ class RaopSender(
                 var sent = 0
                 while (running && sent < 2 && now >= nextSend) {
                     try {
+                        // AudioRecord startup must not consume the receiver's playout window.
+                        if (framesSent == 0L) {
+                            startTs = ntp2ts(ntpNow(), RATE)
+                            peer?.startTs = startTs
+                            sendSyncPacket(true)
+                        }
                         sendAudioPacket()
                     } catch (e: Exception) {
                         listener.onLog("音频发送失败: ${e.message}")
@@ -1504,7 +1539,7 @@ class RaopSender(
                 } catch (e: InterruptedException) {
                     break
                 }
-                if (running) {
+                if (running && framesSent > 0L) {
                     try {
                         sendSyncPacket(false)
                     } catch (_: Exception) {
@@ -1767,6 +1802,15 @@ class RaopSender(
         if (got < FRAMES_PER_PACKET) {
             java.util.Arrays.fill(audioFrames, got * CHANNELS, audioFrames.size, 0.toShort())
         }
+        if (peer != null) {
+            if (!peer.running) throw IOException("Right speaker disconnected")
+            splitStereo(audioFrames, peer.audioFrames)
+            peer.sendPreparedPacket()
+        }
+        sendPreparedPacket()
+    }
+
+    private fun sendPreparedPacket() {
         val hdr = audioWire
         hdr[0] = 0x80.toByte()
         hdr[1] = if (firstAudio) 0xE0.toByte() else 0x60.toByte()
@@ -1835,9 +1879,15 @@ class RaopSender(
     }
 
     private fun sendSyncPacket(first: Boolean) {
+        val frame = framesSent
+        peer?.sendSyncAt(first, frame)
+        sendSyncAt(first, frame)
+    }
+
+    private fun sendSyncAt(first: Boolean, frame: Long) {
         if (serverPort == 0 || controlPort == 0) return
-        val curNtp = ts2ntp(startTs + framesSent, RATE)
-        val now = rtptime32()
+        val curNtp = ts2ntp(startTs + frame, RATE)
+        val now = (latencyFrames + frame) and 0xFFFFFFFFL
         val pkt = ByteArray(20)
         pkt[0] = if (first) 0x90.toByte() else 0x80.toByte()
         pkt[1] = 0xD4.toByte()

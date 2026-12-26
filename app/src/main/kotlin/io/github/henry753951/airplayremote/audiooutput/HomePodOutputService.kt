@@ -39,6 +39,7 @@ data class SpeakerOutputState(
     val streaming: Boolean = false,
     val target: String = "",
     val tone: Boolean = false,
+    val stereo: Boolean = false,
     val volume: Int = 25,
     val error: Boolean = false
 )
@@ -60,6 +61,10 @@ class HomePodOutputService : Service() {
                 putExtra("name", device.name)
                 putExtra("host", device.host)
                 putExtra("port", device.port)
+                device.right?.let {
+                    putExtra("rightHost", it.host)
+                    putExtra("rightPort", it.port)
+                }
                 putExtra("consent", consent)
             })
             true
@@ -106,17 +111,20 @@ class HomePodOutputService : Service() {
                     val device = AirplayDevice(
                         intent.getStringExtra("name") ?: "HomePod",
                         intent.getStringExtra("host") ?: "",
-                        intent.getIntExtra("port", 0)
+                        intent.getIntExtra("port", 0),
+                        intent.getStringExtra("rightHost")?.let { AirplayDevice("R", it, intent.getIntExtra("rightPort", 0)) }
                     )
-                    // Sending captured output back into our own receiver would create feedback.
-                    require(NetworkInterface.getByInetAddress(InetAddress.getByName(device.host)) == null)
+                    // Reject local addresses to avoid audio feedback.
+                    for (endpoint in listOfNotNull(device, device.right)) {
+                        require(NetworkInterface.getByInetAddress(InetAddress.getByName(endpoint.host)) == null)
+                    }
                     val consent = intent.getParcelableExtra<Intent>("consent")
                     if (consent != null) {
                         require(Build.VERSION.SDK_INT >= 29)
                         require(ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                     }
                     showNotification(consent != null)
-                    mutableState.value = SpeakerOutputState(active = true, target = device.name, tone = consent == null)
+                    mutableState.value = SpeakerOutputState(active = true, target = device.name, tone = consent == null, stereo = device.right != null)
                     if (consent != null) {
                         val token = requireNotNull(getSystemService(MediaProjectionManager::class.java)
                             .getMediaProjection(Activity.RESULT_OK, consent))
@@ -175,7 +183,7 @@ class HomePodOutputService : Service() {
                     if (!runCatching { recorder.start() }.getOrDefault(false)) fail()
                 } else {
                     toneThread = Thread({
-                        val tone = TestTone()
+                        val tone = TestTone(stereo = device.right != null)
                         val start = SystemClock.elapsedRealtimeNanos()
                         var blocks = 0L
                         try {
